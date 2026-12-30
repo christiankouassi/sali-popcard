@@ -119,6 +119,7 @@ function checkVersion(req: NextRequest, c: any) {
       "Cette PopCard a été modifiée dans un autre onglet. Comparez les versions avant de reprendre.",
     );
 }
+const app = "https://sali-digicom.netlify.app";
 const origin = () => {
   const configured = process.env.APP_URL;
   if (configured) return new URL(configured).origin;
@@ -132,7 +133,7 @@ const origin = () => {
 const sameOrigin = (req: NextRequest) => {
   const o = req.headers.get("origin");
   if (!o) return false;
-  if (o === origin()) return true;
+  if (o === app || o === origin()) return true;
   const host = req.headers.get("host");
   const proto = (
     req.headers.get("x-forwarded-proto") ||
@@ -235,8 +236,8 @@ async function verification(u: any) {
   return await sendMail(
     u.id,
     u.email,
-    "Vérifiez votre adresse PopCard",
-    `${origin()}/verification?token=${t}`,
+    "Vérifiez votre adresse SALI DigiCom",
+    `${process.env.NODE_ENV==="production"?app:origin()}/verification?token=${t}`,
   );
 }
 async function upload(
@@ -378,7 +379,7 @@ async function handler(
           user.id,
           user.email,
           "Réinitialiser votre mot de passe",
-          `${origin()}/reinitialisation?token=${t}`,
+          `${process.env.NODE_ENV==="production"?app:origin()}/reinitialisation?token=${t}`,
         );
       }
       return NextResponse.json({
@@ -516,6 +517,44 @@ async function handler(
       });
     }
     if (!u) throw new Fault(401, "Connectez-vous pour continuer.");
+    // Les cartes et commandes conservent leur cycle de fabrication dédié.
+    if(p==="projects"||p==="projects/team"||p==="projects/note"){
+      const team=p==="projects/team";
+      if(team&&!u.is_admin) throw new Fault(403,"Accès équipe requis.");
+      if(!post){
+        const rows=await query(`SELECT p.*, ${team?"a.name AS customer,a.email,":""}
+          COALESCE((SELECT json_agg(json_build_object('id',h.id,'team',h.team,'stage',h.stage,'note',h.note,'url',h.url,'created_at',h.created_at) ORDER BY h.id DESC)
+          FROM public.digicom_updates h WHERE h.project_id=p.id),'[]') AS history
+          FROM public.digicom_projects p ${team?"JOIN users a ON a.id=p.user_id":"WHERE p.user_id=$1"} ORDER BY p.updated_at DESC`,team?[]:[u.id]);
+        return NextResponse.json(rows.rows);
+      }
+      await rate("project:"+u.id,u.is_admin?180:40);
+      const body=await json();
+      if(p!=="projects/note"){
+        const v=z.object({title:z.string().trim().min(2).max(140),service:z.enum(["web","branding","social-media","ia-solutions"]),
+          brief:z.array(z.string().trim().min(1).max(1800)).length(3)}).parse(body);
+        let owner=u.id;
+        if(team){
+          const account=await query("SELECT id FROM users WHERE email=$1 AND verified_at IS NOT NULL",[emailSchema.parse(body.email)]);
+          if(!account.rows[0])throw new Fault(422,"Le client doit avoir un compte avec une adresse vérifiée.");
+          owner=account.rows[0].id;
+        }
+        const result=await query("INSERT INTO public.digicom_projects(user_id,title,service,brief) VALUES($1,$2,$3,$4::jsonb) RETURNING id",[owner,v.title,v.service,JSON.stringify(v.brief)]);
+        return NextResponse.json(result.rows[0],{status:201});
+      }
+      const v=z.object({id:z.string().uuid(),note:z.string().trim().min(1).max(2000),stage:z.number().int().min(0).max(5).optional(),url:z.string().max(1000).optional(),team:z.boolean().optional()}).parse(body);
+      if(v.team&&!u.is_admin)throw new Fault(403,"Accès équipe requis.");
+      if(!v.team&&(v.stage!==undefined||v.url))throw new Fault(403,"Modification réservée à l’équipe.");
+      if(v.url&&(!/^https:\/\//i.test(v.url)||!URL.canParse(v.url)))throw new Fault(422,"Utilisez un lien HTTPS valide.");
+      await transaction(async c=>{
+        const row=(await c.query("SELECT user_id,stage FROM public.digicom_projects WHERE id=$1 FOR UPDATE",[v.id])).rows[0];
+        if(!row||(!v.team&&row.user_id!==u.id))throw new Fault(404,"Projet introuvable.");
+        const stage=v.stage??row.stage;
+        await c.query("INSERT INTO public.digicom_updates(project_id,team,actor,stage,note,url) VALUES($1,$2,$3,$4,$5,$6)",[v.id,!!v.team,u.id,stage,v.note,v.url||null]);
+        await c.query("UPDATE public.digicom_projects SET stage=$2,updated_at=now() WHERE id=$1",[v.id,stage]);
+      });
+      return NextResponse.json({ok:true});
+    }
     if (p === "fonts") {
       if (!post) {
         const files = (
@@ -906,7 +945,7 @@ async function handler(
           u.id,
           u.email,
           "Votre commande " + order.reference,
-          "Votre commande est enregistrée. Déposez votre justificatif depuis votre espace PopCard.",
+          "Votre commande est enregistrée. Déposez votre justificatif depuis votre espace SALI DigiCom.",
         );
       return NextResponse.json(order);
     }
