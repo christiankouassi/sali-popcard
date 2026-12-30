@@ -779,7 +779,7 @@ async function handler(
         "INSERT INTO preview_links(token_hash,card_id,expires_at) VALUES($1,$2,now()+interval '7 days')",
         [hash(secret), card.id],
       );
-      const url = origin() + "/apercu?token=" + secret;
+      const url = (process.env.NODE_ENV==="production"?app:origin()) + "/apercu?token=" + secret;
       const status = await sendMail(
         u.id,
         u.email,

@@ -20,6 +20,22 @@ const config: NextConfig = {
   output: "standalone",
   outputFileTracingRoot: process.cwd(),
   poweredByHeader: false,
+  async redirects() {
+    const home="https://sali-digicom.netlify.app";
+    return [
+      {source:"/",destination:home+"/services/popcard",permanent:false},
+      {source:"/app",destination:home+"/mon-espace",permanent:false},
+      {source:"/app/profile",destination:home+"/mon-espace/profil",permanent:false},
+      {source:"/app/account",destination:home+"/mon-espace/securite",permanent:false},
+      {source:"/connexion",destination:home+"/mon-espace",permanent:false},
+      ...["inscription","verification","mot-de-passe-oublie","reinitialisation","conditions","apercu"].map(name=>({
+        source:"/"+name,destination:home+"/"+name,permanent:false
+      })),
+      ...["app","p","production"].map(name=>({
+        source:"/"+name+"/:rest+",destination:home+"/"+name+"/:rest+",permanent:false
+      }))
+    ];
+  },
   async headers() {
     return [
       {
